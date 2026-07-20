@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Photos</title>
+<style>
+  :root {
+    --bg: #0d0d0d;
+    --line: rgba(255, 255, 255, 0.9);
+    --gap: 6px;
+    --pad: 8px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    overflow: hidden;
+    font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    color: #fff;
+  }
+  #gallery {
+    position: fixed;
+    inset: 0;
+    padding: var(--pad);
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap);
+  }
+  .row {
+    display: flex;
+    gap: var(--gap);
+    min-height: 0;
+  }
+  .tile {
+    position: relative;
+    border: 1px solid var(--line);
+    overflow: hidden;
+    flex-basis: 0;
+    min-width: 0;
+    cursor: zoom-in;
+  }
+  .tile img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  /* ---- edit mode ---- */
+  body.edit .tile { cursor: pointer; }
+  body.edit .tile:hover { border-color: #ffd76a; }
+  .tile .remove {
+    display: none;
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 26px;
+    height: 26px;
+    border: 1px solid var(--line);
+    background: rgba(0, 0, 0, 0.65);
+    color: #fff;
+    font-size: 14px;
+    line-height: 24px;
+    text-align: center;
+    cursor: pointer;
+    padding: 0;
+  }
+  body.edit .tile .remove { display: block; }
+  .tile .orig-btn {
+    display: none;
+    position: absolute;
+    top: 8px;
+    right: 40px;
+    height: 26px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    background: rgba(0, 0, 0, 0.65);
+    color: #fff;
+    font-size: 10px;
+    letter-spacing: 0.1em;
+    line-height: 24px;
+    text-align: center;
+    cursor: pointer;
+  }
+  body.edit .tile .orig-btn { display: block; }
+  .tile .orig-btn.has {
+    border-color: #ffd76a;
+    color: #ffd76a;
+  }
+  .tile.empty {
+    border-style: dashed;
+    border-color: rgba(255, 255, 255, 0.5);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(255, 255, 255, 0.5);
+    font-size: 34px;
+    font-weight: 200;
+  }
+  .tile.empty:hover { border-color: #ffd76a; color: #ffd76a; }
+  #editBadge {
+    display: none;
+    position: fixed;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 8px 18px;
+    border: 1px solid var(--line);
+    background: rgba(0, 0, 0, 0.8);
+    font-size: 11px;
+    letter-spacing: 0.25em;
+    text-transform: uppercase;
+    z-index: 10;
+    user-select: none;
+    white-space: nowrap;
+  }
+  body.edit #editBadge { display: block; }
+  #lightbox {
+    position: fixed;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0);
+    z-index: 20;
+    cursor: zoom-out;
+  }
+  #lightbox img {
+    display: block;
+    border: 1px solid var(--line);
+    object-fit: cover;
+    will-change: transform;
+  }
+  #lb-info {
+    position: fixed;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 400;
+    letter-spacing: 0.08em;
+    line-height: 1.7;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+    opacity: 0;
+    transition: opacity 0.25s ease 0.25s;
+    pointer-events: none;
+    z-index: 21;
+    white-space: pre-line;
+  }
+  #lightbox.ready #lb-info { opacity: 1; }
+  #empty-note {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(255, 255, 255, 0.35);
+    font-size: 13px;
+    letter-spacing: 0.15em;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div id="gallery"></div>
+<div id="lightbox"><img alt="" /><div id="lb-info"></div></div>
+<div id="editBadge">Edit mode — click a box to add or replace · Esc to exit</div>
+<input type="file" id="picker" accept="image/*,.arw,.cr2,.cr3,.nef,.dng,.raf,.rw2,.orf,.tif,.tiff" hidden />
+
+<script>
+(() => {
+  const KEY = "Riopesto13!!";
+  const GAP = 6, PAD = 8;
+  const gallery = document.getElementById("gallery");
+  const picker = document.getElementById("picker");
+  let photos = [];
+  let editMode = false;
+  let pickTarget = null; // photo id to replace, or null to add
+
+  // For photos uploaded before dimensions were recorded: probe the image.
+  function ensureDims() {
+    return Promise.all(photos.map((p) => {
+      if (p.w > 0 && p.h > 0) return Promise.resolve();
+      return new Promise((done) => {
+        const img = new Image();
+        img.onload = () => { p.w = img.naturalWidth; p.h = img.naturalHeight; done(); };
+        img.onerror = () => { p.w = 4; p.h = 3; done(); };
+        img.src = p.file;
+      });
+    }));
+  }
+
+  // Split items into `r` rows (keeping order), balancing aspect-ratio sums.
+  function partition(items, r) {
+    const total = items.reduce((s, it) => s + it.aspect, 0);
+    const rows = [];
+    let cur = [], acc = 0, used = 0;
+    items.forEach((it, i) => {
+      cur.push(it);
+      acc += it.aspect;
+      const rowsLeft = r - rows.length - 1;
+      const itemsLeft = items.length - i - 1;
+      if (rowsLeft > 0 && itemsLeft >= rowsLeft && acc >= (total - used) / (rowsLeft + 1)) {
+        rows.push(cur);
+        used += acc;
+        cur = []; acc = 0;
+      }
+    });
+    if (cur.length) rows.push(cur);
+    return rows;
+  }
+
+  // Pick the row count whose natural height is closest to the viewport,
+  // then scale rows so everything fits the screen exactly.
+  function layout() {
+    const items = photos.map((p) => ({ photo: p, aspect: p.w / p.h }));
+    if (editMode) {
+      const slots = photos.length ? 2 : 3;
+      for (let i = 0; i < slots; i++) items.push({ slot: true, aspect: 4 / 3 });
+    }
+    gallery.innerHTML = "";
+    document.getElementById("empty-note")?.remove();
+
+    if (!items.length) {
+      const note = document.createElement("div");
+      note.id = "empty-note";
+      note.textContent = "nothing here yet";
+      document.body.appendChild(note);
+      return;
+    }
+
+    const W = window.innerWidth - PAD * 2;
+    const H = window.innerHeight - PAD * 2;
+
+    let best = null;
+    for (let r = 1; r <= items.length; r++) {
+      const rows = partition(items, r);
+      const heights = rows.map((row) => {
+        const innerW = W - GAP * (row.length - 1);
+        const S = row.reduce((s, it) => s + it.aspect, 0);
+        return innerW / S;
+      });
+      const natural = heights.reduce((s, h) => s + h, 0) + GAP * (rows.length - 1);
+      const scale = (H - GAP * (rows.length - 1)) / (natural - GAP * (rows.length - 1));
+      const cost = Math.abs(Math.log(scale));
+      if (!best || cost < best.cost) best = { rows, heights, scale, cost };
+    }
+
+    best.rows.forEach((row, ri) => {
+      const rowEl = document.createElement("div");
+      rowEl.className = "row";
+      rowEl.style.height = best.heights[ri] * best.scale + "px";
+      row.forEach((it) => {
+        rowEl.appendChild(it.slot ? makeSlot() : makeTile(it.photo));
+        const el = rowEl.lastChild;
+        el.style.flexGrow = it.aspect;
+      });
+      gallery.appendChild(rowEl);
+    });
+  }
+
+  // ---- EXIF (ISO / shutter / aperture) ----
+  const exifCache = {};
+
+  function parseTiff(buf, base) {
+    const v = new DataView(buf);
+    const little = v.getUint16(base) === 0x4949;
+    const g16 = (p) => v.getUint16(p, little);
+    const g32 = (p) => v.getUint32(p, little);
+    const out = {};
+    function readIFD(off) {
+      if (off < base || off + 2 > buf.byteLength) return;
+      const n = g16(off);
+      for (let i = 0; i < n; i++) {
+        const e = off + 2 + i * 12;
+        if (e + 12 > buf.byteLength) return;
+        const tag = g16(e), type = g16(e + 2), cnt = g32(e + 4);
+        const unit = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8 }[type] || 1;
+        const valOff = unit * cnt > 4 ? base + g32(e + 8) : e + 8;
+        if (valOff + unit * cnt > buf.byteLength) continue;
+        const rational = () => {
+          const d = g32(valOff + 4);
+          return d ? g32(valOff) / d : 0;
+        };
+        if (tag === 0x8769) readIFD(base + g32(e + 8)); // Exif sub-IFD
+        else if (tag === 0x829a) out.exposure = rational();
+        else if (tag === 0x829d) out.fnum = rational();
+        else if (tag === 0x8827 || tag === 0x8832) out.iso = out.iso || (type === 3 ? g16(valOff) : g32(valOff));
+      }
+    }
+    readIFD(base + g32(base + 4));
+    return out;
+  }
+
+  async function exifFromUrl(url) {
+    try {
+      const buf = await (await fetch(url)).arrayBuffer();
+      const v = new DataView(buf);
+      if (v.getUint16(0) !== 0xffd8) return null;
+      let o = 2;
+      while (o + 10 <= v.byteLength) {
+        const marker = v.getUint16(o);
+        if ((marker & 0xff00) !== 0xff00 || marker === 0xffda) break;
+        if (marker === 0xffe1 && v.getUint32(o + 4) === 0x45786966) return parseTiff(buf, o + 10);
+        o += 2 + v.getUint16(o + 2);
+      }
+    } catch {}
+    return null;
+  }
+
+  async function readExif(p) {
+    if (p.id in exifCache) return exifCache[p.id];
+    let out = await exifFromUrl(p.file);
+    if ((!out || (!out.iso && !out.exposure && !out.fnum)) && p.orig) {
+      out = (await exifFromUrl(p.orig)) || out;
+    }
+    exifCache[p.id] = out;
+    return out;
+  }
+
+  function formatExif(x) {
+    if (!x) return "";
+    const parts = [];
+    if (x.iso) parts.push("ISO " + x.iso);
+    if (x.exposure) parts.push(x.exposure >= 1 ? x.exposure + " sec" : "1/" + Math.round(1 / x.exposure) + " sec");
+    if (x.fnum) parts.push("ƒ / " + (Math.round(x.fnum * 10) / 10));
+    return parts.join("   ");
+  }
+
+  // ---- lightbox ----
+  const lb = document.getElementById("lightbox");
+  const lbImg = lb.querySelector("img");
+  const lbInfo = document.getElementById("lb-info");
+  let lbOpen = false;
+  let lbTile = null;
+  let lbPhoto = null;
+  let showingOrig = false;
+
+  function updateInfo() {
+    const exif = formatExif(exifCache[lbPhoto?.id]);
+    lbInfo.textContent = (showingOrig ? "ORIGINAL\n" : "") + exif;
+  }
+
+  function showOriginal(on) {
+    if (!lbOpen || !lbPhoto || !lbPhoto.orig) return;
+    if (showingOrig === on) return;
+    showingOrig = on;
+    lbImg.src = on ? lbPhoto.orig : lbPhoto.file;
+    updateInfo();
+  }
+
+  function lightboxFrame(p) {
+    const a = p.w / p.h;
+    const M = 28;
+    const fw = Math.min(window.innerWidth - M * 2, (window.innerHeight - M * 2) * a);
+    const fh = fw / a;
+    return { fw, fh, fx: (window.innerWidth - fw) / 2, fy: (window.innerHeight - fh) / 2 };
+  }
+
+  function tileTransform(tile, f) {
+    const r = tile.getBoundingClientRect();
+    return `translate(${r.left - f.fx}px, ${r.top - f.fy}px) scale(${r.width / f.fw}, ${r.height / f.fh})`;
+  }
+
+  function openLightbox(p, tile) {
+    lbOpen = true;
+    lbTile = tile;
+    lbPhoto = p;
+    showingOrig = false;
+    lbImg.src = p.file;
+    if (p.orig) new Image().src = p.orig; // preload for instant spacebar swap
+    const f0 = lightboxFrame(p);
+    lbInfo.style.left = f0.fx + 16 + "px";
+    lbInfo.style.top = f0.fy + 12 + "px";
+    lbInfo.textContent = "";
+    readExif(p).then(() => { if (lbOpen && lbPhoto === p) updateInfo(); });
+    lb.classList.add("ready");
+    const f = lightboxFrame(p);
+    lbImg.style.width = f.fw + "px";
+    lbImg.style.height = f.fh + "px";
+    lb.style.display = "flex";
+    lbImg.style.transition = "none";
+    lb.style.transition = "none";
+    lbImg.style.transform = tileTransform(tile, f);
+    lb.style.background = "rgba(0,0,0,0)";
+    void lbImg.offsetWidth; // commit the starting state before transitioning
+    lbImg.style.transition = "transform .3s ease";
+    lb.style.transition = "background .3s ease";
+    lbImg.style.transform = "none";
+    lb.style.background = "rgba(0,0,0,0.93)";
+  }
+
+  function closeLightbox() {
+    if (!lbOpen) return;
+    lbOpen = false;
+    lb.classList.remove("ready");
+    if (showingOrig) { showingOrig = false; lbImg.src = lbPhoto.file; }
+    const f = lightboxFrame(lbPhoto);
+    // The tile may be gone if the layout re-rendered; just fade out then.
+    if (lbTile && lbTile.isConnected) lbImg.style.transform = tileTransform(lbTile, f);
+    else lbImg.style.opacity = "0";
+    lb.style.background = "rgba(0,0,0,0)";
+    setTimeout(() => {
+      if (lbOpen) return;
+      lb.style.display = "none";
+      lbImg.removeAttribute("src");
+      lbImg.style.opacity = "";
+      lbTile = null;
+      lbPhoto = null;
+    }, 320);
+  }
+
+  lb.addEventListener("click", closeLightbox);
+
+  function makeTile(p) {
+    const tile = document.createElement("div");
+    tile.className = "tile";
+    const img = document.createElement("img");
+    img.src = p.file;
+    img.alt = "";
+    tile.appendChild(img);
+
+    const rm = document.createElement("button");
+    rm.className = "remove";
+    rm.textContent = "✕";
+    rm.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await fetch("/api/photos/" + p.id, { method: "DELETE", headers: { "x-gallery-key": KEY } });
+      await load();
+    });
+    tile.appendChild(rm);
+
+    const og = document.createElement("button");
+    og.className = "orig-btn" + (p.orig ? " has" : "");
+    og.textContent = "OG";
+    og.title = p.orig ? "Original attached — click to replace it" : "Attach the unedited original";
+    og.addEventListener("click", (e) => {
+      e.stopPropagation();
+      pickTarget = { mode: "original", id: p.id };
+      picker.click();
+    });
+    tile.appendChild(og);
+
+    tile.addEventListener("click", () => {
+      if (editMode) {
+        pickTarget = { mode: "replace", id: p.id };
+        picker.click();
+      } else {
+        openLightbox(p, tile);
+      }
+    });
+    return tile;
+  }
+
+  function makeSlot() {
+    const slot = document.createElement("div");
+    slot.className = "tile empty";
+    slot.textContent = "+";
+    slot.addEventListener("click", () => {
+      pickTarget = { mode: "add" };
+      picker.click();
+    });
+    return slot;
+  }
+
+  async function load() {
+    photos = await (await fetch("/api/photos")).json();
+    await ensureDims();
+    layout();
+  }
+
+  picker.addEventListener("change", async () => {
+    const file = picker.files[0];
+    picker.value = "";
+    if (!file) return;
+    if (file.size > 50 * 1024 * 1024) {
+      alert("That photo is over 50 MB.");
+      return;
+    }
+    let w = 0, h = 0;
+    try {
+      const bmp = await createImageBitmap(file);
+      w = bmp.width; h = bmp.height;
+      bmp.close();
+    } catch {}
+    const mode = pickTarget?.mode || "add";
+    const url = "/api/photos" +
+      (mode === "replace" ? "?replace=" + pickTarget.id :
+       mode === "original" ? "?originalFor=" + pickTarget.id : "");
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "x-gallery-key": KEY, "x-filename": file.name, "x-width": w, "x-height": h },
+      body: file,
+    });
+    if (!res.ok) {
+      alert("Upload failed.");
+      return;
+    }
+    await load();
+  });
+
+  // ---- hidden edit mode: type the pass phrase anywhere ----
+  let buffer = "";
+  document.addEventListener("keydown", (e) => {
+    if (e.code === "Space" && lbOpen) {
+      e.preventDefault();
+      if (!e.repeat) showOriginal(true);
+      return;
+    }
+    if (e.key === "Escape" && lbOpen) {
+      closeLightbox();
+      return;
+    }
+    if (e.key === "Escape" && editMode) {
+      editMode = false;
+      document.body.classList.remove("edit");
+      layout();
+      return;
+    }
+    if (e.key.length !== 1) return;
+    // Some browsers/layouts report shift+digit as the digit itself.
+    const shifted = { "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")" };
+    const ch = e.shiftKey && shifted[e.key] ? shifted[e.key] : e.key;
+    buffer = (buffer + ch).slice(-KEY.length);
+    if (buffer === KEY) {
+      buffer = "";
+      editMode = !editMode;
+      document.body.classList.toggle("edit", editMode);
+      layout();
+    }
+  });
+
+  document.addEventListener("keyup", (e) => {
+    if (e.code === "Space") showOriginal(false);
+  });
+
+  window.addEventListener("resize", layout);
+  load();
+})();
+</script>
+</body>
+</html>
